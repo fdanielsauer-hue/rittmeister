@@ -1,0 +1,151 @@
+name: Build
+
+# Baut nur main oder von Hand, reine Textaenderungen bauen nichts,
+# ein neuer Push bricht den laufenden Build ab. Kein zweiter Linux-Job, das wird vorher lokal geprueft.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 (VST3, Tests, ISA, pluginval)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # froeblcore ist privat. Das Token (nur Lesen) liegt als Secret im Repo, sein Code landet nie hier.
+      - name: Zugang zu froeblcore pruefen
+        id: core
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.FROEBLCORE_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Das Secret FROEBLCORE_TOKEN fehlt (Settings, Secrets and variables, Actions)."; exit 1; fi
+          echo "sha=$(git ls-tree HEAD external/froeblcore | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+
+      - name: froeblcore holen (festgenagelter Stand, ohne Captures)
+        uses: actions/checkout@v4
+        with:
+          repository: fdanielsauer-hue/froeblcore
+          ref: ${{ steps.core.outputs.sha }}
+          token: ${{ secrets.FROEBLCORE_TOKEN }}
+          path: external/froeblcore
+          persist-credentials: false
+          sparse-checkout: |
+            cmake
+            core
+            tests
+            tools
+
+      - name: Visual-Studio-Werkzeuge (clang-cl, dumpbin)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Abhaengigkeiten zwischenspeichern (JUCE, ARA-SDK, chowdsp_wdf)
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Ninja bereitstellen
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          ninja --version
+
+      # clang-cl statt cl.exe: cl.exe (VS 2026) erzeugt auf x64 ungefragt SSE4.1-Befehle.
+      - name: Konfigurieren (clang-cl, Ninja, Release, /MT, nur SSE2, kein LTO)
+        shell: pwsh
+        run: |
+          $clang = $null
+          if ($env:llvmX64) { $clang = Join-Path $env:llvmX64 "clang-cl.exe" }
+          if (-not $clang -or -not (Test-Path $clang)) { $c = Get-Command clang-cl -ErrorAction SilentlyContinue; if ($c) { $clang = $c.Source } }
+          if (-not $clang -or -not (Test-Path $clang)) {
+            $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+            $clang = Join-Path $vs "VC/Tools/Llvm/x64/bin/clang-cl.exe"
+          }
+          if (-not (Test-Path $clang)) { throw "clang-cl nicht gefunden" }
+          $clang = $clang -replace '\\','/'
+          & $clang --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$clang" "-DCMAKE_CXX_COMPILER=$clang" "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/deps"
+
+      - name: Bauen
+        run: cmake --build build --parallel
+
+      - name: Compiler-Flags pruefen (kein /arch, kein AVX/SSE4, /MT)
+        shell: pwsh
+        run: |
+          foreach ($p in '/arch:', '-mavx', '-msse4', '-march=native') {
+            $hits = Select-String -Path build/compile_commands.json -Pattern $p -SimpleMatch
+            if ($hits) { $hits | Select-Object -First 5; throw "$p in den Compiler-Flags gefunden" }
+          }
+          $md = Select-String -Path build/compile_commands.json -Pattern ' /MD ' -SimpleMatch
+          if ($md) { $md | Select-Object -First 3; throw "dynamische Laufzeit (/MD) gefunden - erwartet /MT" }
+          "OK: keine /arch:-Schalter, statische Laufzeit"
+
+      - name: ISA-Pruefung (Disassembly aller Objektdateien, nur SSE2/SSE3)
+        run: python external/froeblcore/tools/check_isa.py --tool dumpbin --root build --report build/isa-report.md
+
+      - name: Einzeltests froeblcore
+        run: build/froeblcore/tests/froeblcore_tests.exe
+
+      - name: ARA-Pruefung von innen und aussen, Bildschirmfotos
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse -File build -Filter "rm_check.exe" | Select-Object -First 1
+          $vst = Get-ChildItem -Recurse -Directory build -Filter Rittmeister.vst3 | Where-Object { $_.Parent.Name -eq 'VST3' } | Select-Object -First 1
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList @("build/screenshots", (Resolve-Path -Relative $vst.FullName)) -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "rm_check: $($p.ExitCode) Fehler" }
+
+      - name: Plugin einsammeln
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Get-ChildItem -Recurse -Directory build -Filter *.vst3 |
+            Where-Object { $_.Parent.Name -eq 'VST3' } |
+            ForEach-Object { Copy-Item -Recurse $_.FullName dist/ }
+          Get-ChildItem -Recurse dist | Select-Object -First 20
+
+      - name: pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+          New-Item -ItemType Directory -Force build/pluginval | Out-Null
+          $plug = Get-ChildItem dist -Directory -Filter *.vst3 | Select-Object -First 1
+          $log = "build/pluginval/pluginval.log"
+          # pluginval ist eine GUI-Anwendung: ohne -Wait wartet PowerShell nicht.
+          $p = Start-Process -FilePath pluginval/pluginval.exe -Wait -PassThru -NoNewWindow `
+                 -RedirectStandardOutput $log `
+                 -ArgumentList @('--strictness-level', '8', '--validate-in-process', '--timeout-ms', '900000', "`"$($plug.FullName)`"")
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { throw "pluginval fehlgeschlagen (Exit-Code $($p.ExitCode))" }
+
+      - name: Artefakt hochladen (VST3)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rittmeister-VST3-win64
+          path: dist/
+          retention-days: 7 # Repo ist oeffentlich, also nicht laenger liegen lassen als noetig
+
+      - name: Artefakt hochladen (Berichte, Bildschirmfotos)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: berichte
+          path: |
+            build/isa-report.md
+            build/pluginval/
+            build/screenshots/
+          if-no-files-found: ignore

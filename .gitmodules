@@ -1,0 +1,4 @@
+[submodule "external/froeblcore"]
+	path = external/froeblcore
+	url = https://github.com/fdanielsauer-hue/froeblcore.git
+	shallow = true
