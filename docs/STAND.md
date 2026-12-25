@@ -15,6 +15,8 @@
 - Etappe 2: ARA-Gerüst mit einfacher Oberfläche. Unter Linux geprüft: Ton samplegenau gegen den Rechenkern, Schneiden, Verschieben, Speichern, Laden, andere Abtastrate, 300 Umbauten während der Wiedergabe, pluginval Stufe 10.
 - Handkorrektur ist im Modell und in der Projektdatei schon da, nur die Bedienung fehlt.
 
+- Windows-Build: alle Prüfungen und pluginval bestanden, siehe letzter Lauf unter Actions. Die DLL bleibt bis zum Ende des Hosts geladen (`Engine.cpp`), sonst konnte der Host beim Schließen einfrieren.
+
 ## In Reaper zu prüfen
 
 - Erkennt Reaper das Plugin als ARA, auch nach dem Neustart?
