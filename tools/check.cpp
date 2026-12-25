@@ -785,6 +785,13 @@ void outsideTests (const juce::File& vst3)
 
 int main (int argc, char** argv)
 {
+   #if JUCE_WINDOWS
+    SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // ein Absturz soll enden, nicht auf einen Klick warten
+   #endif
+    juce::SystemStats::setApplicationCrashHandler ([] (void*) {
+        std::printf ("ABSTURZ\n%s\n", juce::SystemStats::getStackBacktrace().toRawUTF8());
+        std::fflush (stdout);
+    });
     const juce::ScopedJuceInitialiser_GUI gui;
     const auto here = juce::File::getCurrentWorkingDirectory();
     insideTests (argc > 1 ? here.getChildFile (juce::String::fromUTF8 (argv[1])) : juce::File());

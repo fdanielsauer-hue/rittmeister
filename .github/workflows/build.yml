@@ -97,16 +97,24 @@ jobs:
       - name: ISA-Pruefung (Disassembly aller Objektdateien, nur SSE2/SSE3)
         run: python external/froeblcore/tools/check_isa.py --tool dumpbin --root build --report build/isa-report.md
 
-      - name: Einzeltests froeblcore
-        run: build/froeblcore/tests/froeblcore_tests.exe
-
       - name: ARA-Pruefung von innen und aussen, Bildschirmfotos
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse -File build -Filter "rm_check.exe" | Select-Object -First 1
           $vst = Get-ChildItem -Recurse -Directory build -Filter Rittmeister.vst3 | Where-Object { $_.Parent.Name -eq 'VST3' } | Select-Object -First 1
-          $p = Start-Process -FilePath $exe.FullName -ArgumentList @("build/screenshots", (Resolve-Path -Relative $vst.FullName)) -Wait -PassThru -NoNewWindow
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList @("build/screenshots", (Resolve-Path -Relative $vst.FullName)) -PassThru -NoNewWindow
+          $null = $p.Handle # sonst fehlt spaeter der Exit-Code
+          if (-not $p.WaitForExit(120000)) {
+            # Haenger: zeigen, wo jeder Thread steht
+            $cdb = "${env:ProgramFiles(x86)}/Windows Kits/10/Debuggers/x64/cdb.exe"
+            if (Test-Path $cdb) { & $cdb -p $p.Id -c "~*k 40;q" } else { "cdb nicht gefunden" }
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "rm_check haengt"
+          }
           if ($p.ExitCode -ne 0) { throw "rm_check: $($p.ExitCode) Fehler" }
+
+      - name: Einzeltests froeblcore
+        run: build/froeblcore/tests/froeblcore_tests.exe
 
       - name: Plugin einsammeln
         shell: pwsh

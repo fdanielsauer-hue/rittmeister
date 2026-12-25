@@ -80,4 +80,8 @@ target_compile_definitions(rm_check PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHO
     JucePlugin_VersionString="${PROJECT_VERSION}" JucePlugin_ARAFactoryID="${RM_ARA_FACTORY}"
     JucePlugin_ARADocumentArchiveID="${RM_ARA_ARCHIVE}" JucePlugin_ARACompatibleArchiveIDs=""
     JucePlugin_ARAContentTypes=0 JucePlugin_ARATransformationFlags=0)
+if(MSVC) # Namen in Fehlermeldungen
+    target_compile_options(rm_check PRIVATE /Z7)
+    target_link_options(rm_check PRIVATE /DEBUG /OPT:REF)
+endif()
 target_link_libraries(rm_check PRIVATE rm_plugin juce::juce_recommended_config_flags)
