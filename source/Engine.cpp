@@ -1,4 +1,9 @@
 #include "Engine.h"
+#if JUCE_WINDOWS
+ #define NOMINMAX
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+#endif
 
 namespace rm
 {
@@ -40,8 +45,20 @@ void Clip::publish (std::shared_ptr<const Curve> next)
     std::erase_if (old, [] (const auto& c) { return c.use_count() == 1; });
 }
 
+/** Haelt die DLL bis zum Ende des Hosts geladen. Sonst friert der Host ein, wenn er sie mit dem letzten Plugin
+    freigibt, waehrend das ARA-Projekt noch lebt: Der endende Rechen-Thread entlaedt sie dann selbst und wartet
+    dabei auf den Thread, der gerade auf ihn wartet. */
+static void keepLoaded()
+{
+   #if JUCE_WINDOWS
+    HMODULE self = nullptr;
+    GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR> (&keepLoaded), &self);
+   #endif
+}
+
 Engine::Engine() : juce::Thread ("Rittmeister")
 {
+    keepLoaded();
     // 512 MB je Aufnahme: 47 Minuten mono bei 48 kHz. Groessere liest die Tonausgabe laufend vom Host.
     const auto megabytes = juce::SystemStats::getEnvironmentVariable ("RITTMEISTER_RAM_MB", "512").getLargeIntValue();
     maxSamplesInMemory = megabytes * 1024 * 1024 / (juce::int64) sizeof (float);

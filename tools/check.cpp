@@ -778,7 +778,7 @@ void outsideTests (const juce::File& vst3)
         editor.reset();
         plugin->releaseResources();
         renderer.remove (*p.regions[(size_t) r].r);
-        plugin.reset(); // Reaper loescht erst das Plugin, dann das Projektmodell
+        plugin.reset(); // Haertefall: DLL freigegeben, waehrend das Projekt noch lebt
     }
 }
 } // namespace
